@@ -33,8 +33,14 @@ function blogcms_is_port_open(string $host, int $port, float $timeout = 0.35): b
 
 function blogcms_detect_db_engines(): array
 {
-    $xamppPort = 3307;
-    foreach (['C:/xampp/mysql/bin/my.ini', '/opt/lampp/etc/my.cnf'] as $ini) {
+    $xamppPort = 3306;
+    $candidates = ['C:/xampp/mysql/bin/my.ini', 'D:/xampp/mysql/bin/my.ini', 'E:/xampp/mysql/bin/my.ini', '/opt/lampp/etc/my.cnf'];
+    $walk = BLOGCMS_ROOT;
+    for ($i = 0; $i < 6; $i++) {
+        $walk = dirname($walk);
+        array_unshift($candidates, $walk . '/mysql/bin/my.ini', $walk . '/etc/my.cnf');
+    }
+    foreach ($candidates as $ini) {
         if (is_readable($ini)) {
             $raw = file_get_contents($ini);
             if (preg_match('/^\s*port\s*=\s*(\d+)/m', (string) $raw, $m)) {
@@ -216,9 +222,16 @@ function blogcms_restore_packages(): int
     return $restored;
 }
 
-function blogcms_write_htaccess_file(): void
+function blogcms_write_htaccess_file(string $siteUrl = ''): void
 {
-    $htRules = "Options -Indexes\nRedirectMatch 403 ^/(config|core|database|installer-src)(/.*)?\$\nRedirectMatch 403 ^/admin/.+\\.php\$\n\n<IfModule mod_rewrite.c>\n    RewriteEngine On\n    RewriteBase /\n    RewriteRule ^admin/?\$ index.php [L]\n    RewriteCond %{REQUEST_FILENAME} !-f\n    RewriteCond %{REQUEST_FILENAME} !-d\n    RewriteRule ^ index.php [L]\n</IfModule>\n";
+    $basePath = '/';
+    if ($siteUrl !== '') {
+        $parsed = parse_url($siteUrl);
+        if (!empty($parsed['path']) && $parsed['path'] !== '/') {
+            $basePath = '/' . trim($parsed['path'], '/') . '/';
+        }
+    }
+    $htRules = "Options -Indexes\nRedirectMatch 403 (^|/)(config|core|database|installer-src)(/.*)?\$\nRedirectMatch 403 (^|/)admin/.+\\.php\$\n\n<IfModule mod_rewrite.c>\n    RewriteEngine On\n    RewriteBase {$basePath}\n    RewriteRule ^admin/?\$ index.php [L]\n    RewriteCond %{REQUEST_FILENAME} !-f\n    RewriteCond %{REQUEST_FILENAME} !-d\n    RewriteRule ^ index.php [L]\n</IfModule>\n";
     @file_put_contents(BLOGCMS_ROOT . '/.htaccess', $htRules);
 }
 
@@ -246,7 +259,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['action_rei
         $pdo->prepare('UPDATE options SET option_value = ? WHERE option_name = ?')->execute([$appUrl, 'site_url']);
 
         $restoredCount = blogcms_restore_packages();
-        blogcms_write_htaccess_file();
+        blogcms_write_htaccess_file($appUrl);
 
         $installLog[] = "Base de datos '$dbName' ($driver) reinicializada desde cero con " . basename($sqlFile) . '.';
         $installLog[] = "Componentes restaurados desde packages/ ($restoredCount paquetes de plugins y temas).";
@@ -396,7 +409,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['run_instal
             throw new RuntimeException('No se pudo escribir config/config.php.');
         }
         blogcms_restore_packages();
-        blogcms_write_htaccess_file();
+        blogcms_write_htaccess_file($siteUrl);
         $installLog[] = 'Archivos config/config.php y .htaccess generados correctamente.';
         $step = 4;
     } catch (Throwable $e) {

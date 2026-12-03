@@ -13,7 +13,7 @@ check_port() {
     (echo >/dev/tcp/"$1"/"$2") >/dev/null 2>&1 && echo "ACTIVO" || echo "DETENIDO"
 }
 
-XAMPP_PORT=3307
+XAMPP_PORT=3306
 if [ -f "/opt/lampp/etc/my.cnf" ]; then
     P=$(grep -E '^[[:space:]]*port[[:space:]]*=' /opt/lampp/etc/my.cnf | head -n 1 | awk -F= '{print $2}' | tr -d '[:space:]')
     [ -n "$P" ] && XAMPP_PORT="$P"

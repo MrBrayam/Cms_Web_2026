@@ -14,9 +14,14 @@ require_once BLOGCMS_ROOT . '/core/ThemeManager.php';
 
 Security::sendSecurityHeaders();
 
+$scriptDir = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/index.php')), '/');
+if ($scriptDir === '.') {
+    $scriptDir = '';
+}
+
 $configFile = BLOGCMS_ROOT . '/config/config.php';
 if (!is_file($configFile)) {
-    header('Location: /instalador.php');
+    header('Location: ' . $scriptDir . '/instalador.php');
     exit;
 }
 
@@ -42,6 +47,9 @@ PluginManager::doAction('init');
 
 $method  = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
 $uriPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+if ($scriptDir !== '' && $scriptDir !== '/' && str_starts_with($uriPath, $scriptDir)) {
+    $uriPath = substr($uriPath, strlen($scriptDir)) ?: '/';
+}
 $uriPath = '/' . trim($uriPath, '/');
 if ($uriPath === '/index.php' || $uriPath === '/index.html') {
     $uriPath = '/';

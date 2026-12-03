@@ -35,6 +35,8 @@ namespace BlogCMSInstaller
     public class MainForm : Form
     {
         private string projectRoot;
+        private string xamppRoot = @"C:\xampp";
+        private string phpExePath = "";
         private List<DbEngineOption> engines = new List<DbEngineOption>();
 
         private ComboBox cmbEngines;
@@ -69,8 +71,85 @@ namespace BlogCMSInstaller
         public MainForm()
         {
             projectRoot = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
+            DetectPhpAndXampp();
             InitializeUi();
+            txtSiteUrl.Text = DetectDefaultSiteUrl();
             ScanEnvironment();
+        }
+
+        private void DetectPhpAndXampp()
+        {
+            // 1. Buscar subiendo desde la carpeta actual (ej. C:\Z\Programas\XAMPP\htdocs\CMS\Cms_Web_2026 -> C:\Z\Programas\XAMPP)
+            DirectoryInfo dir = new DirectoryInfo(projectRoot);
+            for (int i = 0; i < 8 && dir != null; i++)
+            {
+                string candPhp = Path.Combine(dir.FullName, "php", "php.exe");
+                if (File.Exists(candPhp))
+                {
+                    xamppRoot = dir.FullName;
+                    phpExePath = candPhp;
+                    return;
+                }
+                dir = dir.Parent;
+            }
+
+            // 2. Buscar en todas las unidades locales (C:\, D:\, E:\, etc.)
+            foreach (DriveInfo drive in DriveInfo.GetDrives())
+            {
+                if (!drive.IsReady || drive.DriveType != DriveType.Fixed) continue;
+                try
+                {
+                    foreach (string d in Directory.GetDirectories(drive.RootDirectory.FullName, "xampp*"))
+                    {
+                        string candPhp = Path.Combine(d, "php", "php.exe");
+                        if (File.Exists(candPhp))
+                        {
+                            xamppRoot = d;
+                            phpExePath = candPhp;
+                            return;
+                        }
+                    }
+                    string[] extraPatterns = {
+                        Path.Combine(drive.RootDirectory.FullName, "php", "php.exe"),
+                        Path.Combine(drive.RootDirectory.FullName, "laragon", "bin", "php"),
+                        Path.Combine(drive.RootDirectory.FullName, "wamp64", "bin", "php")
+                    };
+                    if (File.Exists(extraPatterns[0])) { phpExePath = extraPatterns[0]; return; }
+                    for (int k = 1; k <= 2; k++)
+                    {
+                        if (Directory.Exists(extraPatterns[k]))
+                        {
+                            string found = FindBinary(extraPatterns[k], "php.exe");
+                            if (!string.IsNullOrEmpty(found)) { phpExePath = found; return; }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            // 3. Buscar php.exe en PATH del sistema
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo { FileName = "where.exe", Arguments = "php.exe", RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
+                using (Process p = Process.Start(psi))
+                {
+                    string line = p.StandardOutput.ReadLine();
+                    p.WaitForExit(3000);
+                    if (!string.IsNullOrEmpty(line) && File.Exists(line.Trim()))
+                    {
+                        phpExePath = line.Trim();
+                        string parentDir = Path.GetDirectoryName(Path.GetDirectoryName(phpExePath));
+                        if (!string.IsNullOrEmpty(parentDir) && Directory.Exists(Path.Combine(parentDir, "apache")))
+                            xamppRoot = parentDir;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private string DetectDefaultSiteUrl()
+        {
+            return "http://blogcms.localhost";
         }
 
         private void InitializeUi()
@@ -239,7 +318,7 @@ namespace BlogCMSInstaller
 
         private int DetectXamppMysqlPort()
         {
-            string iniPath = @"C:\xampp\mysql\bin\my.ini";
+            string iniPath = Path.Combine(xamppRoot, "mysql", "bin", "my.ini");
             if (File.Exists(iniPath))
             {
                 foreach (string line in File.ReadAllLines(iniPath))
@@ -248,7 +327,7 @@ namespace BlogCMSInstaller
                     if (m.Success) { int p; if (int.TryParse(m.Groups[1].Value, out p)) return p; }
                 }
             }
-            return 3307;
+            return 3306;
         }
 
         private string FindBinary(string rootDir, string exeName)
@@ -267,13 +346,13 @@ namespace BlogCMSInstaller
             bool localOpen = IsTcpPortOpen("127.0.0.1", 3306);
             engines.Add(new DbEngineOption
             {
-                Id = "mysql_local", Name = "MySQL Local (MySQL Server 8.x)", EngineType = "mysql_local", Driver = "mysql",
-                Host = "127.0.0.1", Port = 3306, DefaultUser = "root", DefaultPass = "71490956", BinaryPath = localBin,
+                Id = "mysql_local", Name = "MySQL / MariaDB (Puerto 3306)", EngineType = "mysql_local", Driver = "mysql",
+                Host = "127.0.0.1", Port = 3306, DefaultUser = "root", DefaultPass = "", BinaryPath = localBin,
                 PortOpen = localOpen, StatusText = localOpen ? "ACTIVO (Puerto 3306)" : (!string.IsNullOrEmpty(localBin) ? "INSTALADO (Detenido)" : "Manual")
             });
 
             int xamppPort = DetectXamppMysqlPort();
-            string xamppBin = @"C:\xampp\mysql\bin\mysql.exe";
+            string xamppBin = Path.Combine(xamppRoot, "mysql", "bin", "mysql.exe");
             bool xamppOpen = IsTcpPortOpen("127.0.0.1", xamppPort);
             engines.Add(new DbEngineOption
             {
@@ -302,6 +381,7 @@ namespace BlogCMSInstaller
             bool apacheOpen = IsTcpPortOpen("127.0.0.1", 80);
             lblApacheStatus.Text = apacheOpen ? "Apache XAMPP (80): ACTIVO" : "Apache XAMPP (80): DETENIDO";
             lblApacheStatus.ForeColor = apacheOpen ? Color.FromArgb(5, 150, 105) : Color.FromArgb(180, 83, 9);
+            Log(string.Format("PHP detectado: {0} | XAMPP: {1}", string.IsNullOrEmpty(phpExePath) ? "NO ENCONTRADO" : phpExePath, xamppRoot));
             Log(string.Format("Escaneo -> MySQL(3306): {0} | XAMPP({1}): {2} | PostgreSQL(5432): {3} | Apache(80): {4}",
                 localOpen ? "ON" : "OFF", xamppPort, xamppOpen ? "ON" : "OFF", pgOpen ? "ON" : "OFF", apacheOpen ? "ON" : "OFF"));
         }
@@ -319,30 +399,36 @@ namespace BlogCMSInstaller
 
         private void OnStartDbClicked(object sender, EventArgs e)
         {
-            string mysqld = @"C:\xampp\mysql\bin\mysqld.exe";
+            EnsureXamppMysqlConfig();
+            string mysqld = Path.Combine(xamppRoot, "mysql", "bin", "mysqld.exe");
+            string myini = Path.Combine(xamppRoot, "mysql", "bin", "my.ini");
             if (File.Exists(mysqld))
             {
                 Log("Iniciando MySQL de XAMPP...");
-                Process.Start(new ProcessStartInfo { FileName = mysqld, Arguments = "--defaults-file=\"C:\\xampp\\mysql\\bin\\my.ini\" --standalone", WorkingDirectory = @"C:\xampp\mysql\bin", CreateNoWindow = true, UseShellExecute = false });
+                Process.Start(new ProcessStartInfo { FileName = mysqld, Arguments = "--defaults-file=\"" + myini + "\" --standalone", WorkingDirectory = Path.GetDirectoryName(mysqld), CreateNoWindow = true, UseShellExecute = false });
                 Task.Delay(1800).ContinueWith(_ => Invoke(new Action(ScanEnvironment)));
             }
         }
 
         private void OnStartApacheClicked(object sender, EventArgs e)
         {
-            string httpd = @"C:\xampp\apache\bin\httpd.exe";
+            string apacheDir = Path.Combine(xamppRoot, "apache");
+            string httpd = Path.Combine(apacheDir, "bin", "httpd.exe");
             if (File.Exists(httpd))
             {
                 Log("Iniciando Apache de XAMPP...");
-                Process.Start(new ProcessStartInfo { FileName = httpd, Arguments = "-d C:/xampp/apache", WorkingDirectory = @"C:\xampp\apache", CreateNoWindow = true, UseShellExecute = false });
+                Process.Start(new ProcessStartInfo { FileName = httpd, Arguments = "-d \"" + apacheDir.Replace("\\", "/") + "\"", WorkingDirectory = apacheDir, CreateNoWindow = true, UseShellExecute = false });
                 Task.Delay(1500).ContinueWith(_ => Invoke(new Action(ScanEnvironment)));
             }
         }
 
         private string RunPhpFile(string phpCode, string[] args)
         {
-            string phpExe = @"C:\xampp\php\php.exe";
-            if (!File.Exists(phpExe)) return "FATAL: No se encontro C:\\xampp\\php\\php.exe";
+            if (string.IsNullOrEmpty(phpExePath) || !File.Exists(phpExePath))
+                DetectPhpAndXampp();
+            if (string.IsNullOrEmpty(phpExePath) || !File.Exists(phpExePath))
+                return "FATAL: No se encontro php.exe en ninguna unidad ni en PATH. Instala XAMPP o agrega php.exe al PATH.";
+            string phpExe = phpExePath;
             string tempFile = Path.Combine(Path.GetTempPath(), "blogcms_" + Guid.NewGuid().ToString("N") + ".php");
             try
             {
@@ -414,6 +500,8 @@ try {
             await Task.Run(() =>
             {
                 EnsureXamppPhpExtensions();
+                EnsureXamppApacheConfig();
+                EnsureXamppMysqlConfig();
                 EnsureXamppVirtualHost();
                 if (!IsTcpPortOpen("127.0.0.1", 80, 350)) OnStartApacheClicked(null, EventArgs.Empty);
 
@@ -482,7 +570,7 @@ try {
 }";
                 string res = RunPhpFile(phpCode, new[] { driver, host, port, user, pass, dbName, importFlag, siteTitle, siteUrl, themeSlug, adminUser, adminPass, projectRoot.Replace("\\", "/") });
                 Log(res);
-                WriteHtaccess();
+                WriteHtaccess(siteUrl);
 
                 Invoke(new Action(() =>
                 {
@@ -585,7 +673,7 @@ try {
 
         private void EnsureXamppPhpExtensions()
         {
-            string phpIni = @"C:\xampp\php\php.ini";
+            string phpIni = !string.IsNullOrEmpty(phpExePath) ? Path.Combine(Path.GetDirectoryName(phpExePath), "php.ini") : Path.Combine(xamppRoot, "php", "php.ini");
             if (!File.Exists(phpIni)) return;
             try
             {
@@ -594,12 +682,67 @@ try {
                     .Replace(";extension=zip", "extension=zip")
                     .Replace(";extension=gd", "extension=gd")
                     .Replace(";extension=intl", "extension=intl")
+                    .Replace(";extension=pdo_mysql", "extension=pdo_mysql")
                     .Replace(";extension=pdo_pgsql", "extension=pdo_pgsql")
-                    .Replace(";extension=pgsql", "extension=pgsql");
+                    .Replace(";extension=pgsql", "extension=pgsql")
+                    .Replace(";extension=mbstring", "extension=mbstring")
+                    .Replace(";extension=fileinfo", "extension=fileinfo")
+                    .Replace(";extension=curl", "extension=curl")
+                    .Replace(";extension=openssl", "extension=openssl");
+                upd = Regex.Replace(upd, @"^\s*upload_max_filesize\s*=\s*[1-9]M\s*$", "upload_max_filesize=40M", RegexOptions.Multiline);
+                upd = Regex.Replace(upd, @"^\s*post_max_size\s*=\s*[1-9]M\s*$", "post_max_size=40M", RegexOptions.Multiline);
                 if (upd != raw)
                 {
+                    if (!File.Exists(phpIni + ".bak")) File.Copy(phpIni, phpIni + ".bak");
                     File.WriteAllText(phpIni, upd);
-                    Log("Extensiones PHP (zip, gd, intl, pdo_pgsql, pgsql) habilitadas en php.ini.");
+                    Log("php.ini optimizado (extensiones zip/gd/intl/pdo_mysql/pdo_pgsql y limites 40M): " + phpIni);
+                }
+            }
+            catch { }
+        }
+
+        private void EnsureXamppApacheConfig()
+        {
+            string httpdConf = Path.Combine(xamppRoot, "apache", "conf", "httpd.conf");
+            if (!File.Exists(httpdConf)) return;
+            try
+            {
+                string raw = File.ReadAllText(httpdConf);
+                string upd = raw
+                    .Replace("#LoadModule rewrite_module modules/mod_rewrite.so", "LoadModule rewrite_module modules/mod_rewrite.so")
+                    .Replace("#Include conf/extra/httpd-vhosts.conf", "Include conf/extra/httpd-vhosts.conf");
+
+                // Asegurar AllowOverride All dentro del bloque <Directory ".../htdocs"> para que .htaccess funcione en subcarpetas
+                upd = Regex.Replace(
+                    upd,
+                    @"(<Directory\s+""[^""]*htdocs""\s*>[\s\S]*?)AllowOverride\s+None([\s\S]*?</Directory>)",
+                    "$1AllowOverride All$2",
+                    RegexOptions.IgnoreCase);
+
+                if (upd != raw)
+                {
+                    if (!File.Exists(httpdConf + ".bak")) File.Copy(httpdConf, httpdConf + ".bak");
+                    File.WriteAllText(httpdConf, upd);
+                    Log("httpd.conf actualizado (mod_rewrite, httpd-vhosts y AllowOverride All en htdocs).");
+                }
+            }
+            catch { }
+        }
+
+        private void EnsureXamppMysqlConfig()
+        {
+            string myIni = Path.Combine(xamppRoot, "mysql", "bin", "my.ini");
+            if (!File.Exists(myIni)) return;
+            try
+            {
+                string raw = File.ReadAllText(myIni);
+                // Mantener el puerto configurado por el usuario (por defecto 3306 en XAMPP) y elevar max_allowed_packet
+                string upd = Regex.Replace(raw, @"^\s*max_allowed_packet\s*=\s*1M\s*$", "max_allowed_packet=64M", RegexOptions.Multiline);
+                if (upd != raw)
+                {
+                    if (!File.Exists(myIni + ".bak")) File.Copy(myIni, myIni + ".bak");
+                    File.WriteAllText(myIni, upd);
+                    Log("my.ini optimizado (max_allowed_packet=64M, puerto conservado en " + DetectXamppMysqlPort() + ").");
                 }
             }
             catch { }
@@ -607,25 +750,36 @@ try {
 
         private void EnsureXamppVirtualHost()
         {
-            string vhostsPath = @"C:\xampp\apache\conf\extra\httpd-vhosts.conf";
+            string vhostsPath = Path.Combine(xamppRoot, "apache", "conf", "extra", "httpd-vhosts.conf");
             if (!File.Exists(vhostsPath)) return;
             try
             {
                 string raw = File.ReadAllText(vhostsPath);
                 string normRoot = projectRoot.Replace("\\", "/");
+                string htdocsDir = Path.Combine(xamppRoot, "htdocs").Replace("\\", "/");
                 if (!raw.Contains("ServerName blogcms.localhost"))
                 {
-                    string block = "\r\n<VirtualHost *:80>\r\n    DocumentRoot \"C:/xampp/htdocs\"\r\n    ServerName localhost\r\n    <Directory \"C:/xampp/htdocs\">\r\n        Options Indexes FollowSymLinks Includes ExecCGI\r\n        AllowOverride All\r\n        Require all granted\r\n    </Directory>\r\n</VirtualHost>\r\n\r\n<VirtualHost *:80>\r\n    DocumentRoot \"" + normRoot + "\"\r\n    ServerName blogcms.localhost\r\n    ServerAlias blogcms.local\r\n    <Directory \"" + normRoot + "\">\r\n        Options Indexes FollowSymLinks Includes ExecCGI\r\n        AllowOverride All\r\n        Require all granted\r\n    </Directory>\r\n</VirtualHost>\r\n";
+                    string block = "\r\n<VirtualHost *:80>\r\n    DocumentRoot \"" + htdocsDir + "\"\r\n    ServerName localhost\r\n    <Directory \"" + htdocsDir + "\">\r\n        Options Indexes FollowSymLinks Includes ExecCGI\r\n        AllowOverride All\r\n        Require all granted\r\n    </Directory>\r\n</VirtualHost>\r\n\r\n<VirtualHost *:80>\r\n    DocumentRoot \"" + normRoot + "\"\r\n    ServerName blogcms.localhost\r\n    ServerAlias blogcms.local\r\n    <Directory \"" + normRoot + "\">\r\n        Options Indexes FollowSymLinks Includes ExecCGI\r\n        AllowOverride All\r\n        Require all granted\r\n    </Directory>\r\n</VirtualHost>\r\n";
                     File.AppendAllText(vhostsPath, block);
-                    Log("VirtualHost blogcms.localhost configurado.");
+                    Log("VirtualHost blogcms.localhost configurado en " + vhostsPath);
                 }
             }
             catch { }
         }
 
-        private void WriteHtaccess()
+        private void WriteHtaccess(string siteUrl)
         {
-            string rules = "Options -Indexes\r\nRedirectMatch 403 ^/(config|core|database|installer-src)(/.*)?$\r\nRedirectMatch 403 ^/admin/.+\\.php$\r\n\r\n<IfModule mod_rewrite.c>\r\n    RewriteEngine On\r\n    RewriteBase /\r\n    RewriteRule ^admin/?$ index.php [L]\r\n    RewriteCond %{REQUEST_FILENAME} !-f\r\n    RewriteCond %{REQUEST_FILENAME} !-d\r\n    RewriteRule ^ index.php [L]\r\n</IfModule>\r\n";
+            string basePath = "/";
+            try
+            {
+                Uri u = new Uri(siteUrl);
+                if (!string.IsNullOrEmpty(u.AbsolutePath) && u.AbsolutePath != "/")
+                {
+                    basePath = "/" + u.AbsolutePath.Trim('/') + "/";
+                }
+            }
+            catch { }
+            string rules = "Options -Indexes\r\nRedirectMatch 403 (^|/)(config|core|database|installer-src)(/.*)?$\r\nRedirectMatch 403 (^|/)admin/.+\\.php$\r\n\r\n<IfModule mod_rewrite.c>\r\n    RewriteEngine On\r\n    RewriteBase " + basePath + "\r\n    RewriteRule ^admin/?$ index.php [L]\r\n    RewriteCond %{REQUEST_FILENAME} !-f\r\n    RewriteCond %{REQUEST_FILENAME} !-d\r\n    RewriteRule ^ index.php [L]\r\n</IfModule>\r\n";
             File.WriteAllText(Path.Combine(projectRoot, ".htaccess"), rules, new UTF8Encoding(false));
         }
 
