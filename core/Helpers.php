@@ -99,12 +99,65 @@ class Helpers
 
     public static function sanitizeHtml(string $html): string
     {
-        // Permite etiquetas editoriales seguras y elimina scripts/eventos inline peligrosos
+        // Permite etiquetas editoriales seguras y elimina scripts/eventos y esquemas peligrosos
         $allowed = '<p><br><h2><h3><h4><strong><b><em><i><u><ul><ol><li><blockquote><code><pre><a><img><hr>';
         $clean   = strip_tags($html, $allowed);
-        $clean   = preg_replace('/\s+on[a-z]+\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+)/i', '', (string) $clean);
-        $clean   = preg_replace('/href\s*=\s*(["\'])\s*javascript:.*?\1/i', 'href="#"', (string) $clean);
-        return (string) $clean;
+
+        $sanitized = preg_replace_callback(
+            '/<([a-z][a-z0-9]*)((?:[\s\/]+[^>]*?)?)(\s*\/?)>/is',
+            static function (array $tagMatch): string {
+                $tagName = $tagMatch[1];
+                $attrs   = $tagMatch[2];
+                $closing = $tagMatch[3];
+                if ($attrs === '') {
+                    return '<' . $tagName . $closing . '>';
+                }
+
+                $cleanAttrs = preg_replace_callback(
+                    '/(?:[\s\/]+)([a-z][a-z0-9:-]*)(?:\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>"\']+)))?/is',
+                    static function (array $attrMatch): string {
+                        $attrName  = $attrMatch[1];
+                        $attrLower = strtolower($attrName);
+                        if (preg_match('/^on[a-z]+$/', $attrLower)) {
+                            return '';
+                        }
+                        if ($attrLower !== 'href' && $attrLower !== 'src') {
+                            return $attrMatch[0];
+                        }
+
+                        $val = '';
+                        if (isset($attrMatch[2]) && $attrMatch[2] !== '') {
+                            $val = $attrMatch[2];
+                        } elseif (isset($attrMatch[3]) && $attrMatch[3] !== '') {
+                            $val = $attrMatch[3];
+                        } elseif (isset($attrMatch[4]) && $attrMatch[4] !== '') {
+                            $val = $attrMatch[4];
+                        }
+
+                        $decoded = preg_replace_callback('/&#(?:x([0-9a-f]+)|([0-9]+));?/i', static function (array $em): string {
+                            $cp = !empty($em[1]) ? hexdec($em[1]) : (int) $em[2];
+                            if ($cp <= 0 || $cp > 0x10FFFF) {
+                                return '';
+                            }
+                            return function_exists('mb_chr') ? (mb_chr($cp, 'UTF-8') ?: '') : '';
+                        }, $val);
+                        $decoded    = html_entity_decode((string) $decoded, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                        $normalized = preg_replace('/[\x00-\x20\x7f]+/', '', $decoded);
+
+                        if (preg_match('/^(?:javascript|vbscript|data):/i', (string) $normalized)) {
+                            return ' ' . $attrLower . ($attrLower === 'href' ? '="#"' : '=""');
+                        }
+                        return $attrMatch[0];
+                    },
+                    $attrs
+                );
+
+                return '<' . $tagName . ($cleanAttrs ?? $attrs) . $closing . '>';
+            },
+            $clean
+        );
+
+        return $sanitized ?? $clean;
     }
 
     public static function renderShortcodes(string $content): string

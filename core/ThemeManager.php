@@ -73,6 +73,12 @@ class ThemeManager
             return ['ok' => false, 'error' => 'Solo se aceptan paquetes .zip.'];
         }
 
+        $finfo = new finfo(FILEINFO_MIME_TYPE);
+        $mime  = (string) $finfo->file($file['tmp_name']);
+        if (!in_array($mime, ['application/zip', 'application/x-zip-compressed', 'application/octet-stream'], true)) {
+            return ['ok' => false, 'error' => 'Tipo MIME invalido: el archivo no es un paquete .zip valido.'];
+        }
+
         $zip = new ZipArchive();
         if ($zip->open($file['tmp_name']) !== true) {
             return ['ok' => false, 'error' => 'No se pudo abrir el archivo .zip.'];
@@ -82,19 +88,16 @@ class ThemeManager
         $prefixToStrip = '';
         for ($i = 0; $i < $zip->numFiles; $i++) {
             $name = str_replace('\\', '/', $zip->getNameIndex($i));
-            if (str_contains($name, '..') || str_starts_with($name, '/')) {
+            if (str_contains($name, '..') || str_starts_with($name, '/') || preg_match('#^[a-zA-Z]:#', $name)) {
                 $zip->close();
                 return ['ok' => false, 'error' => 'Paquete rechazado por seguridad.'];
             }
-            if ($name === 'theme.json') {
+            if ($manifestIndex === -1 && $name === 'theme.json') {
                 $manifestIndex = $i;
                 $prefixToStrip = '';
-                break;
-            }
-            if (preg_match('#^([a-zA-Z0-9_-]+)/theme\.json$#', $name, $m)) {
+            } elseif ($manifestIndex === -1 && preg_match('#^([a-zA-Z0-9_-]+)/theme\.json$#', $name, $m)) {
                 $manifestIndex = $i;
                 $prefixToStrip = $m[1] . '/';
-                break;
             }
         }
 
@@ -120,6 +123,8 @@ class ThemeManager
             mkdir($targetDir, 0755, true);
         }
 
+        $allowedExts = ['php', 'css', 'js', 'json', 'png', 'jpg', 'jpeg', 'webp', 'svg', 'gif'];
+
         for ($i = 0; $i < $zip->numFiles; $i++) {
             $origName = str_replace('\\', '/', $zip->getNameIndex($i));
             if ($prefixToStrip !== '' && !str_starts_with($origName, $prefixToStrip)) {
@@ -131,6 +136,13 @@ class ThemeManager
                 if ($relName !== '' && !is_dir($targetDir . '/' . $relName)) {
                     mkdir($targetDir . '/' . $relName, 0755, true);
                 }
+                continue;
+            }
+            if (preg_match('#(^|/)\.ht(access|passwd)$#i', $relName)) {
+                continue;
+            }
+            $fileExt = strtolower(pathinfo($relName, PATHINFO_EXTENSION));
+            if (!in_array($fileExt, $allowedExts, true)) {
                 continue;
             }
             $destFile = $targetDir . '/' . $relName;
@@ -146,8 +158,12 @@ class ThemeManager
         }
         $zip->close();
 
-        if (!is_file($targetDir . '/home.php') || !is_file($targetDir . '/style.css')) {
-            return ['ok' => false, 'error' => 'El tema debe incluir style.css y home.php.'];
+        $requiredFiles = ['header.php', 'footer.php', 'home.php', 'style.css'];
+        foreach ($requiredFiles as $reqFile) {
+            if (!is_file($targetDir . '/' . $reqFile)) {
+                self::removeDir($targetDir);
+                return ['ok' => false, 'error' => "El tema no contiene el archivo obligatorio '$reqFile'."];
+            }
         }
 
         $existing = Database::fetchOne('SELECT id FROM themes WHERE slug = ?', [$slug]);
@@ -179,18 +195,23 @@ class ThemeManager
             return false;
         }
         Database::execute('DELETE FROM themes WHERE slug = ?', [$slug]);
-        $dir = BLOGCMS_ROOT . '/themes/' . $slug;
-        if (is_dir($dir)) {
-            $it = new RecursiveIteratorIterator(
-                new RecursiveDirectoryIterator($dir, RecursiveDirectoryIterator::SKIP_DOTS),
-                RecursiveIteratorIterator::CHILD_FIRST
-            );
-            foreach ($it as $item) {
-                $item->isDir() ? rmdir($item->getRealPath()) : unlink($item->getRealPath());
-            }
-            rmdir($dir);
-        }
+        self::removeDir(BLOGCMS_ROOT . '/themes/' . $slug);
         Helpers::audit('theme_delete', "Tema eliminado: $slug");
         return true;
+    }
+
+    private static function removeDir(string $dir): void
+    {
+        if (!is_dir($dir)) {
+            return;
+        }
+        $it = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($dir, RecursiveDirectoryIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::CHILD_FIRST
+        );
+        foreach ($it as $item) {
+            $item->isDir() ? rmdir($item->getRealPath()) : unlink($item->getRealPath());
+        }
+        rmdir($dir);
     }
 }

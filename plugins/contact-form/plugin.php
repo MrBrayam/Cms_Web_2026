@@ -12,7 +12,22 @@ PluginManager::registerRoute('POST', '/contacto/enviar', function () {
     $subject = trim((string) ($_POST['cf_subject'] ?? 'Consulta desde el sitio'));
     $message = trim((string) ($_POST['cf_message'] ?? ''));
     $phone   = trim((string) ($_POST['cf_phone'] ?? ''));
-    $backUrl = trim((string) ($_POST['cf_return'] ?? '/pagina/contacto'));
+    $rawBack = trim((string) ($_POST['cf_return'] ?? '/pagina/contacto'));
+    $parsed  = parse_url($rawBack);
+    if (
+        $rawBack === ''
+        || !str_starts_with($rawBack, '/')
+        || str_starts_with($rawBack, '//')
+        || str_contains($rawBack, '\\')
+        || preg_match('/[\r\n\x00-\x1f]/', $rawBack)
+        || !is_array($parsed)
+        || isset($parsed['scheme'])
+        || isset($parsed['host'])
+    ) {
+        $backUrl = '/pagina/contacto';
+    } else {
+        $backUrl = $rawBack;
+    }
 
     if (in_array('email', $fields, true) && !filter_var($email, FILTER_VALIDATE_EMAIL)) {
         Helpers::flash('err', 'Ingresa un correo electronico valido.');

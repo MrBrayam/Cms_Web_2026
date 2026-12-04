@@ -111,29 +111,32 @@ class PluginManager
             return ['ok' => false, 'error' => 'Formato invalido: solo se permiten paquetes .zip.'];
         }
 
+        $finfo = new finfo(FILEINFO_MIME_TYPE);
+        $mime  = (string) $finfo->file($file['tmp_name']);
+        if (!in_array($mime, ['application/zip', 'application/x-zip-compressed', 'application/octet-stream'], true)) {
+            return ['ok' => false, 'error' => 'Tipo MIME invalido: el archivo no es un paquete .zip valido.'];
+        }
+
         $zip = new ZipArchive();
         if ($zip->open($file['tmp_name']) !== true) {
             return ['ok' => false, 'error' => 'No se pudo abrir el archivo .zip.'];
         }
 
-        // Buscar plugin.json en raiz del zip o dentro de una unica carpeta contenedora
+        // Validar todas las entradas contra path traversal y buscar plugin.json
         $manifestIndex = -1;
         $prefixToStrip = '';
         for ($i = 0; $i < $zip->numFiles; $i++) {
             $name = str_replace('\\', '/', $zip->getNameIndex($i));
-            if (str_contains($name, '..') || str_starts_with($name, '/')) {
+            if (str_contains($name, '..') || str_starts_with($name, '/') || preg_match('#^[a-zA-Z]:#', $name)) {
                 $zip->close();
                 return ['ok' => false, 'error' => 'Paquete rechazado por seguridad (path traversal detectado).'];
             }
-            if ($name === 'plugin.json') {
+            if ($manifestIndex === -1 && $name === 'plugin.json') {
                 $manifestIndex = $i;
                 $prefixToStrip = '';
-                break;
-            }
-            if (preg_match('#^([a-zA-Z0-9_-]+)/plugin\.json$#', $name, $m)) {
+            } elseif ($manifestIndex === -1 && preg_match('#^([a-zA-Z0-9_-]+)/plugin\.json$#', $name, $m)) {
                 $manifestIndex = $i;
                 $prefixToStrip = $m[1] . '/';
-                break;
             }
         }
 
@@ -174,6 +177,9 @@ class PluginManager
                 }
                 continue;
             }
+            if (preg_match('#(^|/)\.ht(access|passwd)$#i', $relName)) {
+                continue;
+            }
             $destFile = $targetDir . '/' . $relName;
             $destSub  = dirname($destFile);
             if (!is_dir($destSub)) {
@@ -188,6 +194,7 @@ class PluginManager
         $zip->close();
 
         if (!is_file($targetDir . '/' . $entry)) {
+            self::removeDir($targetDir);
             return ['ok' => false, 'error' => "El paquete no contiene el archivo principal '$entry'."];
         }
 
