@@ -4,6 +4,18 @@
  * Temas (.zip + switcher), Menu Dinamico Configurable, Plugins (.zip + PluginManager), Usuarios y Roles, Ajustes y Auditoria.
  */
 
+if (!function_exists('admin_is_duplicate_error')) {
+    function admin_is_duplicate_error(PDOException $e): bool
+    {
+        $sqlState     = (string) $e->getCode();
+        $sqlStateInfo = (string) ($e->errorInfo[0] ?? '');
+        $driverCode   = (int) ($e->errorInfo[1] ?? 0);
+        return in_array($sqlState, ['23000', '23505'], true)
+            || in_array($sqlStateInfo, ['23000', '23505'], true)
+            || in_array($driverCode, [1062, 19], true);
+    }
+}
+
 function admin_view_themes(): void
 {
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -87,6 +99,8 @@ function admin_view_themes(): void
 
 function admin_view_menus(): void
 {
+    Auth::requireRole(['admin']);
+
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         Security::requireCsrf();
         $act = $_POST['action'] ?? '';
@@ -115,19 +129,61 @@ function admin_view_menus(): void
             }
 
             if ($label !== '') {
-                Database::execute(
-                    'INSERT INTO menus (label, url, target_type, target_id, location, sort_order) VALUES (?, ?, ?, ?, ?, ?)',
-                    [$label, $url, $type, $targetId, $location, $order]
-                );
-                Helpers::flash('ok', 'Elemento agregado al menu.');
+                try {
+                    Database::execute(
+                        'INSERT INTO menus (label, url, target_type, target_id, location, sort_order) VALUES (?, ?, ?, ?, ?, ?)',
+                        [$label, $url, $type, $targetId, $location, $order]
+                    );
+                    Helpers::audit('menu_add', "Elemento agregado al menu ($location): $label");
+                    Helpers::flash('ok', 'Elemento agregado al menu.');
+                } catch (PDOException $e) {
+                    if (admin_is_duplicate_error($e)) {
+                        Helpers::flash('err', 'Ya existe un elemento duplicado en el menu.');
+                    } else {
+                        error_log('BlogCMS menu add error: ' . $e->getMessage());
+                        Helpers::flash('err', 'Ocurrio un error al agregar el elemento al menu.');
+                    }
+                }
+            }
+        } elseif ($act === 'update_menu_item') {
+            $id       = (int) ($_POST['id'] ?? 0);
+            $label    = trim((string) ($_POST['label'] ?? ''));
+            $url      = trim((string) ($_POST['url'] ?? ''));
+            $location = in_array($_POST['location'] ?? 'primary', ['primary', 'footer'], true) ? $_POST['location'] : 'primary';
+            $order    = (int) ($_POST['sort_order'] ?? 10);
+
+            if ($id > 0 && $label !== '' && $url !== '') {
+                try {
+                    Database::execute(
+                        'UPDATE menus SET label = ?, url = ?, location = ?, sort_order = ? WHERE id = ?',
+                        [$label, $url, $location, $order, $id]
+                    );
+                    Helpers::audit('menu_update', "Elemento de menu ID $id actualizado ($label -> $url, $location)");
+                    Helpers::flash('ok', 'Elemento del menu actualizado.');
+                } catch (PDOException $e) {
+                    if (admin_is_duplicate_error($e)) {
+                        Helpers::flash('err', 'Ya existe un elemento duplicado en el menu.');
+                    } else {
+                        error_log('BlogCMS menu update error: ' . $e->getMessage());
+                        Helpers::flash('err', 'Ocurrio un error al actualizar el elemento del menu.');
+                    }
+                }
+            } else {
+                Helpers::flash('err', 'Etiqueta y URL son obligatorias para actualizar el elemento.');
             }
         } elseif ($act === 'delete') {
-            Database::execute('DELETE FROM menus WHERE id = ?', [(int) ($_POST['id'] ?? 0)]);
+            $id = (int) ($_POST['id'] ?? 0);
+            Database::execute('DELETE FROM menus WHERE id = ?', [$id]);
+            Helpers::audit('menu_delete', "Elemento de menu ID $id eliminado");
             Helpers::flash('ok', 'Elemento eliminado del menu.');
         }
         Helpers::redirect('/admin/menus');
     }
 
+    $editItem = null;
+    if (!empty($_GET['edit'])) {
+        $editItem = Database::fetchOne('SELECT * FROM menus WHERE id = ?', [(int) $_GET['edit']]);
+    }
     $items = Database::fetchAll('SELECT * FROM menus ORDER BY location ASC, sort_order ASC, id ASC');
     $pages = Database::fetchAll('SELECT id, title FROM pages ORDER BY title ASC');
     $cats  = Database::fetchAll('SELECT id, name FROM categories ORDER BY name ASC');
@@ -135,49 +191,72 @@ function admin_view_menus(): void
     <div class="page-header"><h1>Men&uacute; Din&aacute;mico Configurable</h1></div>
     <div class="grid-2">
         <div class="card">
-            <h2 style="margin-top:0;">Agregar Elemento al Men&uacute;</h2>
-            <form method="post">
-                <?php echo Security::csrfField(); ?>
-                <input type="hidden" name="action" value="add">
-                <div class="form-row">
-                    <label>Tipo de enlace</label>
-                    <select name="target_type" id="menu_type" onchange="toggleMenuInputs(this.value)">
-                        <option value="custom">Enlace personalizado</option>
-                        <option value="page">P&aacute;gina est&aacute;tica</option>
-                        <option value="category">Categor&iacute;a</option>
-                    </select>
-                </div>
-                <div class="form-row" id="row_page" style="display:none;">
-                    <label>Seleccionar P&aacute;gina</label>
-                    <select name="page_id">
-                        <?php foreach ($pages as $pg): ?><option value="<?php echo (int) $pg['id']; ?>"><?php echo Security::e($pg['title']); ?></option><?php endforeach; ?>
-                    </select>
-                </div>
-                <div class="form-row" id="row_cat" style="display:none;">
-                    <label>Seleccionar Categor&iacute;a</label>
-                    <select name="cat_id">
-                        <?php foreach ($cats as $c): ?><option value="<?php echo (int) $c['id']; ?>"><?php echo Security::e($c['name']); ?></option><?php endforeach; ?>
-                    </select>
-                </div>
-                <div class="form-row"><label>Etiqueta visible (Opcional para p&aacute;gina/categor&iacute;a)</label><input type="text" name="label" placeholder="Ej. Blog"></div>
-                <div class="form-row" id="row_url"><label>URL</label><input type="text" name="url" value="/"></div>
-                <div class="form-row">
-                    <label>Ubicaci&oacute;n</label>
-                    <select name="location">
-                        <option value="primary">Men&uacute; Principal (Cabecera)</option>
-                        <option value="footer">Men&uacute; Pie de P&aacute;gina</option>
-                    </select>
-                </div>
-                <div class="form-row"><label>Orden</label><input type="number" name="sort_order" value="10"></div>
-                <button class="btn" type="submit">Agregar al Men&uacute;</button>
-            </form>
-            <script>
-            function toggleMenuInputs(v) {
-                document.getElementById('row_page').style.display = v === 'page' ? 'block' : 'none';
-                document.getElementById('row_cat').style.display  = v === 'category' ? 'block' : 'none';
-                document.getElementById('row_url').style.display  = v === 'custom' ? 'block' : 'none';
-            }
-            </script>
+            <?php if ($editItem): ?>
+                <h2 style="margin-top:0;">Editar Elemento del Men&uacute;</h2>
+                <form method="post" action="<?php echo Security::e(Helpers::url('/admin/menus')); ?>">
+                    <?php echo Security::csrfField(); ?>
+                    <input type="hidden" name="action" value="update_menu_item">
+                    <input type="hidden" name="id" value="<?php echo (int) $editItem['id']; ?>">
+                    <div class="form-row"><label>Etiqueta visible</label><input type="text" name="label" required value="<?php echo Security::e($editItem['label']); ?>"></div>
+                    <div class="form-row"><label>URL</label><input type="text" name="url" required value="<?php echo Security::e($editItem['url']); ?>"></div>
+                    <div class="form-row">
+                        <label>Ubicaci&oacute;n</label>
+                        <select name="location">
+                            <option value="primary" <?php echo ($editItem['location'] ?? '') === 'primary' ? 'selected' : ''; ?>>Men&uacute; Principal (Cabecera)</option>
+                            <option value="footer" <?php echo ($editItem['location'] ?? '') === 'footer' ? 'selected' : ''; ?>>Men&uacute; Pie de P&aacute;gina</option>
+                        </select>
+                    </div>
+                    <div class="form-row"><label>Orden</label><input type="number" name="sort_order" value="<?php echo (int) $editItem['sort_order']; ?>"></div>
+                    <div style="display:flex;gap:8px;align-items:center;">
+                        <button class="btn" type="submit">Actualizar Elemento</button>
+                        <a class="btn btn-sec" href="<?php echo Security::e(Helpers::url('/admin/menus')); ?>">Cancelar</a>
+                    </div>
+                </form>
+            <?php else: ?>
+                <h2 style="margin-top:0;">Agregar Elemento al Men&uacute;</h2>
+                <form method="post" action="<?php echo Security::e(Helpers::url('/admin/menus')); ?>">
+                    <?php echo Security::csrfField(); ?>
+                    <input type="hidden" name="action" value="add">
+                    <div class="form-row">
+                        <label>Tipo de enlace</label>
+                        <select name="target_type" id="menu_type" onchange="toggleMenuInputs(this.value)">
+                            <option value="custom">Enlace personalizado</option>
+                            <option value="page">P&aacute;gina est&aacute;tica</option>
+                            <option value="category">Categor&iacute;a</option>
+                        </select>
+                    </div>
+                    <div class="form-row" id="row_page" style="display:none;">
+                        <label>Seleccionar P&aacute;gina</label>
+                        <select name="page_id">
+                            <?php foreach ($pages as $pg): ?><option value="<?php echo (int) $pg['id']; ?>"><?php echo Security::e($pg['title']); ?></option><?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="form-row" id="row_cat" style="display:none;">
+                        <label>Seleccionar Categor&iacute;a</label>
+                        <select name="cat_id">
+                            <?php foreach ($cats as $c): ?><option value="<?php echo (int) $c['id']; ?>"><?php echo Security::e($c['name']); ?></option><?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="form-row"><label>Etiqueta visible (Opcional para p&aacute;gina/categor&iacute;a)</label><input type="text" name="label" placeholder="Ej. Blog"></div>
+                    <div class="form-row" id="row_url"><label>URL</label><input type="text" name="url" value="/"></div>
+                    <div class="form-row">
+                        <label>Ubicaci&oacute;n</label>
+                        <select name="location">
+                            <option value="primary">Men&uacute; Principal (Cabecera)</option>
+                            <option value="footer">Men&uacute; Pie de P&aacute;gina</option>
+                        </select>
+                    </div>
+                    <div class="form-row"><label>Orden</label><input type="number" name="sort_order" value="10"></div>
+                    <button class="btn" type="submit">Agregar al Men&uacute;</button>
+                </form>
+                <script>
+                function toggleMenuInputs(v) {
+                    document.getElementById('row_page').style.display = v === 'page' ? 'block' : 'none';
+                    document.getElementById('row_cat').style.display  = v === 'category' ? 'block' : 'none';
+                    document.getElementById('row_url').style.display  = v === 'custom' ? 'block' : 'none';
+                }
+                </script>
+            <?php endif; ?>
         </div>
 
         <div class="card">
@@ -191,8 +270,9 @@ function admin_view_menus(): void
                         <td><strong><?php echo Security::e($it['label']); ?></strong></td>
                         <td><code><?php echo Security::e($it['url']); ?></code></td>
                         <td><?php echo (int) $it['sort_order']; ?></td>
-                        <td>
-                            <form method="post" style="display:inline;">
+                        <td style="white-space:nowrap;">
+                            <a class="btn btn-sec btn-sm" href="<?php echo Security::e(Helpers::url('/admin/menus?edit=' . (int) $it['id'])); ?>">Editar</a>
+                            <form method="post" action="<?php echo Security::e(Helpers::url('/admin/menus')); ?>" style="display:inline;">
                                 <?php echo Security::csrfField(); ?>
                                 <input type="hidden" name="action" value="delete">
                                 <input type="hidden" name="id" value="<?php echo (int) $it['id']; ?>">
@@ -287,6 +367,8 @@ function admin_view_plugins(): void
 
 function admin_view_users(): void
 {
+    Auth::requireRole(['admin']);
+
     $me = Auth::user();
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         Security::requireCsrf();
@@ -299,14 +381,62 @@ function admin_view_users(): void
             $role  = in_array($_POST['role'] ?? 'author', ['admin', 'editor', 'author'], true) ? $_POST['role'] : 'author';
             if ($uname !== '' && filter_var($email, FILTER_VALIDATE_EMAIL) && strlen($pass) >= 6) {
                 $hash = password_hash($pass, PASSWORD_BCRYPT);
-                Database::execute(
-                    'INSERT INTO users (username, email, password_hash, display_name, role) VALUES (?, ?, ?, ?, ?)',
-                    [$uname, $email, $hash, $dname !== '' ? $dname : $uname, $role]
-                );
-                Helpers::audit('user_create', "Usuario $uname ($role) creado");
-                Helpers::flash('ok', "Usuario '$uname' creado con rol '$role'.");
+                try {
+                    Database::execute(
+                        'INSERT INTO users (username, email, password_hash, display_name, role) VALUES (?, ?, ?, ?, ?)',
+                        [$uname, $email, $hash, $dname !== '' ? $dname : $uname, $role]
+                    );
+                    Helpers::audit('user_create', "Usuario $uname ($role) creado");
+                    Helpers::flash('ok', "Usuario '$uname' creado con rol '$role'.");
+                } catch (PDOException $e) {
+                    if (admin_is_duplicate_error($e)) {
+                        Helpers::flash('err', 'Ya existe un usuario con ese nombre de usuario o correo electronico.');
+                    } else {
+                        error_log('BlogCMS user create error: ' . $e->getMessage());
+                        Helpers::flash('err', 'Ocurrio un error al crear el usuario.');
+                    }
+                }
             } else {
                 Helpers::flash('err', 'Datos invalidos (contrasena minima de 6 caracteres).');
+            }
+        } elseif ($act === 'update_user') {
+            $id     = (int) ($_POST['id'] ?? 0);
+            $uname  = trim((string) ($_POST['username'] ?? ''));
+            $email  = trim((string) ($_POST['email'] ?? ''));
+            $dname  = trim((string) ($_POST['display_name'] ?? ''));
+            $pass   = (string) ($_POST['password'] ?? '');
+            $role   = in_array($_POST['role'] ?? '', ['admin', 'editor', 'author'], true) ? $_POST['role'] : '';
+            $target = $id > 0 ? Database::fetchOne('SELECT id, username, role FROM users WHERE id = ?', [$id]) : null;
+
+            if (!$target) {
+                Helpers::flash('err', 'Usuario no encontrado.');
+            } elseif ($uname === '' || !filter_var($email, FILTER_VALIDATE_EMAIL) || $role === '') {
+                Helpers::flash('err', 'Completa usuario, correo valido y rol.');
+            } elseif ($id === (int) $me['id'] && $role !== 'admin') {
+                Helpers::audit('user_role_self_downgrade_blocked', 'Intento bloqueado de reducir propio rol admin');
+                Helpers::flash('err', 'No puedes cambiar tu propio rol de administrador a uno inferior.');
+            } elseif ($pass !== '' && strlen($pass) < 6) {
+                Helpers::flash('err', 'Si defines una nueva contrasena, debe tener al menos 6 caracteres.');
+            } else {
+                try {
+                    Database::execute(
+                        'UPDATE users SET username = ?, email = ?, display_name = ?, role = ? WHERE id = ?',
+                        [$uname, $email, $dname !== '' ? $dname : $uname, $role, $id]
+                    );
+                    if ($pass !== '') {
+                        $hash = password_hash($pass, PASSWORD_BCRYPT);
+                        Database::execute('UPDATE users SET password_hash = ? WHERE id = ?', [$hash, $id]);
+                    }
+                    Helpers::audit('user_update', "Usuario ID $id ($uname) actualizado con rol '$role'");
+                    Helpers::flash('ok', "Usuario '$uname' actualizado correctamente.");
+                } catch (PDOException $e) {
+                    if (admin_is_duplicate_error($e)) {
+                        Helpers::flash('err', 'No se pudo actualizar: el usuario o correo ya pertenece a otra cuenta.');
+                    } else {
+                        error_log('BlogCMS user update error: ' . $e->getMessage());
+                        Helpers::flash('err', 'Ocurrio un error al actualizar el usuario.');
+                    }
+                }
             }
         } elseif ($act === 'delete') {
             $id = (int) ($_POST['id'] ?? 0);
@@ -321,28 +451,44 @@ function admin_view_users(): void
         Helpers::redirect('/admin/users');
     }
 
+    $editUser = null;
+    if (!empty($_GET['edit'])) {
+        $editUser = Database::fetchOne('SELECT id, username, email, display_name, role FROM users WHERE id = ?', [(int) $_GET['edit']]);
+    }
     $users = Database::fetchAll('SELECT id, username, email, display_name, role, created_at FROM users ORDER BY id ASC');
     ?>
     <div class="page-header"><h1>Usuarios y Roles (Admin / Editor / Autor)</h1></div>
     <div class="grid-2">
         <div class="card">
-            <h2 style="margin-top:0;">Nuevo Usuario</h2>
-            <form method="post">
+            <h2 style="margin-top:0;"><?php echo $editUser ? 'Editar Usuario' : 'Nuevo Usuario'; ?></h2>
+            <form method="post" action="<?php echo Security::e(Helpers::url('/admin/users')); ?>">
                 <?php echo Security::csrfField(); ?>
-                <input type="hidden" name="action" value="create">
-                <div class="form-row"><label>Usuario</label><input type="text" name="username" required></div>
-                <div class="form-row"><label>Nombre visible</label><input type="text" name="display_name" required></div>
-                <div class="form-row"><label>Correo</label><input type="email" name="email" required></div>
-                <div class="form-row"><label>Contrase&ntilde;a (min. 6 caracteres, hash BCrypt)</label><input type="password" name="password" required minlength="6"></div>
+                <input type="hidden" name="action" value="<?php echo $editUser ? 'update_user' : 'create'; ?>">
+                <?php if ($editUser): ?><input type="hidden" name="id" value="<?php echo (int) $editUser['id']; ?>"><?php endif; ?>
+                <div class="form-row"><label>Usuario</label><input type="text" name="username" required value="<?php echo Security::e($editUser['username'] ?? ''); ?>"></div>
+                <div class="form-row"><label>Nombre visible</label><input type="text" name="display_name" required value="<?php echo Security::e($editUser['display_name'] ?? ''); ?>"></div>
+                <div class="form-row"><label>Correo</label><input type="email" name="email" required value="<?php echo Security::e($editUser['email'] ?? ''); ?>"></div>
+                <div class="form-row">
+                    <label><?php echo $editUser ? 'Nueva contrase&ntilde;a (opcional, min. 6 caracteres)' : 'Contrase&ntilde;a (min. 6 caracteres, hash BCrypt)'; ?></label>
+                    <input type="password" name="password" minlength="6" <?php echo $editUser ? 'placeholder="Dejar vacio para mantener la contrasena actual"' : 'required'; ?>>
+                </div>
                 <div class="form-row">
                     <label>Rol</label>
                     <select name="role">
-                        <option value="author">Autor (solo gestiona sus propias entradas)</option>
-                        <option value="editor">Editor (modera entradas, categorias, paginas y comentarios)</option>
-                        <option value="admin">Administrador (control total del CMS)</option>
+                        <option value="author" <?php echo ($editUser['role'] ?? 'author') === 'author' ? 'selected' : ''; ?>>Autor (solo gestiona sus propias entradas)</option>
+                        <option value="editor" <?php echo ($editUser['role'] ?? '') === 'editor' ? 'selected' : ''; ?>>Editor (modera entradas, categorias, paginas y comentarios)</option>
+                        <option value="admin" <?php echo ($editUser['role'] ?? '') === 'admin' ? 'selected' : ''; ?>>Administrador (control total del CMS)</option>
                     </select>
+                    <?php if ($editUser && (int) $editUser['id'] === (int) $me['id']): ?>
+                        <small style="color:#646970;">Tu cuenta activa siempre conserva el rol de administrador.</small>
+                    <?php endif; ?>
                 </div>
-                <button class="btn" type="submit">Crear Usuario</button>
+                <div style="display:flex;gap:8px;align-items:center;">
+                    <button class="btn" type="submit"><?php echo $editUser ? 'Actualizar Usuario' : 'Crear Usuario'; ?></button>
+                    <?php if ($editUser): ?>
+                        <a class="btn btn-sec" href="<?php echo Security::e(Helpers::url('/admin/users')); ?>">Cancelar</a>
+                    <?php endif; ?>
+                </div>
             </form>
         </div>
 
@@ -356,13 +502,14 @@ function admin_view_users(): void
                         <td><strong><?php echo Security::e($u['username']); ?></strong><br><small><?php echo Security::e($u['email']); ?></small></td>
                         <td><?php echo Security::e($u['display_name']); ?></td>
                         <td><span class="pill pill-ok"><?php echo Security::e($u['role']); ?></span></td>
-                        <td>
+                        <td style="white-space:nowrap;">
+                            <a class="btn btn-sec btn-sm" href="<?php echo Security::e(Helpers::url('/admin/users?edit=' . (int) $u['id'])); ?>">Editar</a>
                             <?php if ((int) $u['id'] !== (int) $me['id']): ?>
-                                <form method="post" style="display:inline;">
+                                <form method="post" action="<?php echo Security::e(Helpers::url('/admin/users')); ?>" style="display:inline;">
                                     <?php echo Security::csrfField(); ?>
                                     <input type="hidden" name="action" value="delete">
                                     <input type="hidden" name="id" value="<?php echo (int) $u['id']; ?>">
-                                    <button class="btn btn-danger btn-sm" type="submit">Borrar</button>
+                                    <button class="btn btn-danger btn-sm" type="submit" onclick="return confirm('Eliminar este usuario?')">Borrar</button>
                                 </form>
                             <?php else: ?>
                                 <small>Tu cuenta</small>

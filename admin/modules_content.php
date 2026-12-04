@@ -4,6 +4,18 @@
  * Escritorio, Articulos, Categorias/Etiquetas, Paginas Estaticas, Comentarios con Moderacion y Medios.
  */
 
+if (!function_exists('admin_is_duplicate_error')) {
+    function admin_is_duplicate_error(PDOException $e): bool
+    {
+        $sqlState     = (string) $e->getCode();
+        $sqlStateInfo = (string) ($e->errorInfo[0] ?? '');
+        $driverCode   = (int) ($e->errorInfo[1] ?? 0);
+        return in_array($sqlState, ['23000', '23505'], true)
+            || in_array($sqlStateInfo, ['23000', '23505'], true)
+            || in_array($driverCode, [1062, 19], true);
+    }
+}
+
 function admin_view_dashboard(): void
 {
     $user = Auth::user();
@@ -19,12 +31,24 @@ function admin_view_dashboard(): void
         $title   = trim((string) ($_POST['title'] ?? ''));
         $content = trim((string) ($_POST['content'] ?? ''));
         if ($title !== '' && $content !== '') {
-            $slug = Helpers::slugify($title) . '-' . substr(bin2hex(random_bytes(3)), 0, 4);
-            Database::execute(
-                'INSERT INTO posts (title, slug, excerpt, content, status, author_id, category_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
-                [$title, $slug, Helpers::excerpt($content), '<p>' . Security::e($content) . '</p>', 'draft', (int) $user['id'], 1]
-            );
-            Helpers::flash('ok', 'Borrador rapido guardado.');
+            $slug     = Helpers::slugify($title) . '-' . substr(bin2hex(random_bytes(3)), 0, 4);
+            $firstCat = Database::fetchValue('SELECT id FROM categories ORDER BY id ASC LIMIT 1');
+            $catId    = $firstCat !== null ? (int) $firstCat : null;
+            try {
+                Database::execute(
+                    'INSERT INTO posts (title, slug, excerpt, content, status, author_id, category_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                    [$title, $slug, Helpers::excerpt($content), '<p>' . Security::e($content) . '</p>', 'draft', (int) $user['id'], $catId]
+                );
+                Helpers::audit('post_create', "Borrador rapido creado: $title");
+                Helpers::flash('ok', 'Borrador rapido guardado.');
+            } catch (PDOException $e) {
+                if (admin_is_duplicate_error($e)) {
+                    Helpers::flash('err', 'Ya existe un articulo con ese slug.');
+                } else {
+                    error_log('BlogCMS quick_draft error: ' . $e->getMessage());
+                    Helpers::flash('err', 'Ocurrio un error al guardar el borrador.');
+                }
+            }
             Helpers::redirect('/admin');
         }
     }
@@ -207,43 +231,59 @@ function admin_view_post_form(): void
         if ($title === '' || $content === '') {
             Helpers::flash('err', 'Titulo y contenido son obligatorios.');
         } else {
-            if ($post) {
-                Database::execute(
-                    'UPDATE posts SET title = ?, slug = ?, excerpt = ?, content = ?, featured_image = ?, status = ?, category_id = ?, meta_title = ?, meta_description = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
-                    [$title, $slug, $excerpt, $content, $featImg, $status, $catId, $metaTitle, $metaDesc, (int) $post['id']]
-                );
-                $postId = (int) $post['id'];
-                Helpers::audit('post_update', "Articulo ID $postId actualizado");
-            } else {
-                $existingSlug = Database::fetchValue('SELECT COUNT(*) FROM posts WHERE slug = ?', [$slug], 0);
-                if ((int) $existingSlug > 0) {
-                    $slug .= '-' . substr(bin2hex(random_bytes(2)), 0, 4);
-                }
-                Database::execute(
-                    'INSERT INTO posts (title, slug, excerpt, content, featured_image, status, author_id, category_id, meta_title, meta_description) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                    [$title, $slug, $excerpt, $content, $featImg, $status, (int) $user['id'], $catId, $metaTitle, $metaDesc]
-                );
-                $postId = Database::lastInsertId('posts_id_seq');
-                Helpers::audit('post_create', "Articulo ID $postId creado");
-            }
-
-            // Sincronizar etiquetas
-            Database::execute('DELETE FROM post_tags WHERE post_id = ?', [$postId]);
-            if ($tagsInput !== '') {
-                $tagParts = array_unique(array_filter(array_map('trim', explode(',', $tagsInput))));
-                foreach ($tagParts as $tname) {
-                    $tslug = Helpers::slugify($tname);
-                    $tid   = Database::fetchValue('SELECT id FROM tags WHERE slug = ?', [$tslug]);
-                    if (!$tid) {
-                        Database::execute('INSERT INTO tags (name, slug) VALUES (?, ?)', [$tname, $tslug]);
-                        $tid = Database::lastInsertId('tags_id_seq');
+            try {
+                if ($post) {
+                    Database::execute(
+                        'UPDATE posts SET title = ?, slug = ?, excerpt = ?, content = ?, featured_image = ?, status = ?, category_id = ?, meta_title = ?, meta_description = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+                        [$title, $slug, $excerpt, $content, $featImg, $status, $catId, $metaTitle, $metaDesc, (int) $post['id']]
+                    );
+                    $postId = (int) $post['id'];
+                    Helpers::audit('post_update', "Articulo ID $postId actualizado");
+                } else {
+                    $existingSlug = Database::fetchValue('SELECT COUNT(*) FROM posts WHERE slug = ?', [$slug], 0);
+                    if ((int) $existingSlug > 0) {
+                        $slug .= '-' . substr(bin2hex(random_bytes(2)), 0, 4);
                     }
-                    Database::execute('INSERT INTO post_tags (post_id, tag_id) VALUES (?, ?)', [$postId, (int) $tid]);
+                    Database::execute(
+                        'INSERT INTO posts (title, slug, excerpt, content, featured_image, status, author_id, category_id, meta_title, meta_description) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        [$title, $slug, $excerpt, $content, $featImg, $status, (int) $user['id'], $catId, $metaTitle, $metaDesc]
+                    );
+                    $postId = Database::lastInsertId('posts_id_seq');
+                    Helpers::audit('post_create', "Articulo ID $postId creado");
                 }
-            }
 
-            Helpers::flash('ok', 'Articulo guardado correctamente.');
-            Helpers::redirect('/admin/posts');
+                // Sincronizar etiquetas
+                Database::execute('DELETE FROM post_tags WHERE post_id = ?', [$postId]);
+                if ($tagsInput !== '') {
+                    $tagParts   = array_unique(array_filter(array_map('trim', explode(',', $tagsInput))));
+                    $seenTagIds = [];
+                    foreach ($tagParts as $tname) {
+                        $tslug = Helpers::slugify($tname);
+                        $tid   = Database::fetchValue('SELECT id FROM tags WHERE slug = ?', [$tslug]);
+                        if (!$tid) {
+                            Database::execute('INSERT INTO tags (name, slug) VALUES (?, ?)', [$tname, $tslug]);
+                            $tid = Database::lastInsertId('tags_id_seq');
+                        }
+                        $tidInt = (int) $tid;
+                        if (isset($seenTagIds[$tidInt])) {
+                            continue;
+                        }
+                        $seenTagIds[$tidInt] = true;
+                        Database::execute('INSERT INTO post_tags (post_id, tag_id) VALUES (?, ?)', [$postId, $tidInt]);
+                    }
+                }
+
+                Helpers::flash('ok', 'Articulo guardado correctamente.');
+                Helpers::redirect('/admin/posts');
+            } catch (PDOException $e) {
+                if (admin_is_duplicate_error($e)) {
+                    Helpers::flash('err', 'Ya existe un articulo con ese slug. Elige otro slug e intenta nuevamente.');
+                } else {
+                    error_log('BlogCMS post save error: ' . $e->getMessage());
+                    Helpers::flash('err', 'Ocurrio un error al guardar el articulo.');
+                }
+                Helpers::redirect($post ? '/admin/posts/editar?id=' . (int) $post['id'] : '/admin/posts/nuevo');
+            }
         }
     }
 
@@ -332,6 +372,8 @@ function admin_view_post_form(): void
 
 function admin_view_categories(): void
 {
+    Auth::requireRole(['admin', 'editor']);
+
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         Security::requireCsrf();
         $act = $_POST['action'] ?? '';
@@ -339,37 +381,86 @@ function admin_view_categories(): void
             $name = trim((string) ($_POST['name'] ?? ''));
             $desc = trim((string) ($_POST['description'] ?? ''));
             if ($name !== '') {
-                Database::execute('INSERT INTO categories (name, slug, description) VALUES (?, ?, ?)', [$name, Helpers::slugify($name), $desc]);
-                Helpers::flash('ok', 'Categoria creada.');
+                try {
+                    Database::execute('INSERT INTO categories (name, slug, description) VALUES (?, ?, ?)', [$name, Helpers::slugify($name), $desc]);
+                    Helpers::audit('category_create', "Categoria creada: $name");
+                    Helpers::flash('ok', 'Categoria creada.');
+                } catch (PDOException $e) {
+                    if (admin_is_duplicate_error($e)) {
+                        Helpers::flash('err', 'Ya existe una categoria con ese nombre o slug.');
+                    } else {
+                        error_log('BlogCMS category create error: ' . $e->getMessage());
+                        Helpers::flash('err', 'Ocurrio un error al guardar la categoria.');
+                    }
+                }
+            } else {
+                Helpers::flash('err', 'El nombre de la categoria es obligatorio.');
+            }
+        } elseif ($act === 'update_cat') {
+            $cid  = (int) ($_POST['id'] ?? 0);
+            $name = trim((string) ($_POST['name'] ?? ''));
+            $desc = trim((string) ($_POST['description'] ?? ''));
+            if ($cid > 0 && $name !== '') {
+                try {
+                    Database::execute(
+                        'UPDATE categories SET name = ?, slug = ?, description = ? WHERE id = ?',
+                        [$name, Helpers::slugify($name), $desc, $cid]
+                    );
+                    Helpers::audit('category_update', "Categoria ID $cid actualizada ($name)");
+                    Helpers::flash('ok', 'Categoria actualizada.');
+                } catch (PDOException $e) {
+                    if (admin_is_duplicate_error($e)) {
+                        Helpers::flash('err', 'No se pudo actualizar: ya existe otra categoria con ese slug.');
+                    } else {
+                        error_log('BlogCMS category update error: ' . $e->getMessage());
+                        Helpers::flash('err', 'Ocurrio un error al actualizar la categoria.');
+                    }
+                }
+            } else {
+                Helpers::flash('err', 'El nombre de la categoria es obligatorio.');
             }
         } elseif ($act === 'delete_cat') {
-            Database::execute('DELETE FROM categories WHERE id = ?', [(int) ($_POST['id'] ?? 0)]);
+            $cid = (int) ($_POST['id'] ?? 0);
+            Database::execute('DELETE FROM categories WHERE id = ?', [$cid]);
+            Helpers::audit('category_delete', "Categoria ID $cid eliminada");
             Helpers::flash('ok', 'Categoria eliminada.');
         } elseif ($act === 'delete_tag') {
-            Database::execute('DELETE FROM tags WHERE id = ?', [(int) ($_POST['id'] ?? 0)]);
+            $tid = (int) ($_POST['id'] ?? 0);
+            Database::execute('DELETE FROM tags WHERE id = ?', [$tid]);
+            Helpers::audit('tag_delete', "Etiqueta ID $tid eliminada");
             Helpers::flash('ok', 'Etiqueta eliminada.');
         }
         Helpers::redirect('/admin/categories');
     }
 
+    $editCat = null;
+    if (!empty($_GET['edit'])) {
+        $editCat = Database::fetchOne('SELECT * FROM categories WHERE id = ?', [(int) $_GET['edit']]);
+    }
     $cats = Database::fetchAll('SELECT c.*, COUNT(p.id) AS total FROM categories c LEFT JOIN posts p ON p.category_id = c.id GROUP BY c.id ORDER BY c.name ASC');
     $tags = Database::fetchAll('SELECT * FROM tags ORDER BY name ASC');
     ?>
     <div class="page-header"><h1>Categor&iacute;as y Etiquetas</h1></div>
     <div class="grid-2">
         <div class="card">
-            <h2 style="margin-top:0;">Nueva Categor&iacute;a</h2>
-            <form method="post">
+            <h2 style="margin-top:0;"><?php echo $editCat ? 'Editar Categor&iacute;a' : 'Nueva Categor&iacute;a'; ?></h2>
+            <form method="post" action="<?php echo Security::e(Helpers::url('/admin/categories')); ?>">
                 <?php echo Security::csrfField(); ?>
-                <input type="hidden" name="action" value="create_cat">
-                <div class="form-row"><label>Nombre</label><input type="text" name="name" required></div>
-                <div class="form-row"><label>Descripci&oacute;n</label><textarea name="description" style="min-height:70px;"></textarea></div>
-                <button class="btn" type="submit">A&ntilde;adir Categor&iacute;a</button>
+                <input type="hidden" name="action" value="<?php echo $editCat ? 'update_cat' : 'create_cat'; ?>">
+                <?php if ($editCat): ?><input type="hidden" name="id" value="<?php echo (int) $editCat['id']; ?>"><?php endif; ?>
+                <div class="form-row"><label>Nombre</label><input type="text" name="name" required value="<?php echo Security::e($editCat['name'] ?? ''); ?>"></div>
+                <div class="form-row"><label>Descripci&oacute;n</label><textarea name="description" style="min-height:70px;"><?php echo Security::e($editCat['description'] ?? ''); ?></textarea></div>
+                <div style="display:flex;gap:8px;align-items:center;">
+                    <button class="btn" type="submit"><?php echo $editCat ? 'Actualizar Categor&iacute;a' : 'A&ntilde;adir Categor&iacute;a'; ?></button>
+                    <?php if ($editCat): ?>
+                        <a class="btn btn-sec" href="<?php echo Security::e(Helpers::url('/admin/categories')); ?>">Cancelar</a>
+                    <?php endif; ?>
+                </div>
             </form>
             <h3 style="margin-top:22px;">Etiquetas registradas</h3>
             <div style="display:flex;flex-wrap:wrap;gap:6px;">
                 <?php foreach ($tags as $t): ?>
-                    <form method="post" style="display:inline-flex;align-items:center;gap:4px;background:#f1f5f9;padding:4px 8px;border-radius:4px;">
+                    <form method="post" action="<?php echo Security::e(Helpers::url('/admin/categories')); ?>" style="display:inline-flex;align-items:center;gap:4px;background:#f1f5f9;padding:4px 8px;border-radius:4px;">
                         <?php echo Security::csrfField(); ?>
                         <input type="hidden" name="action" value="delete_tag">
                         <input type="hidden" name="id" value="<?php echo (int) $t['id']; ?>">
@@ -390,12 +481,13 @@ function admin_view_categories(): void
                         <td><strong><?php echo Security::e($c['name']); ?></strong></td>
                         <td><code><?php echo Security::e($c['slug']); ?></code></td>
                         <td><?php echo (int) $c['total']; ?></td>
-                        <td>
-                            <form method="post" style="display:inline;">
+                        <td style="white-space:nowrap;">
+                            <a class="btn btn-sec btn-sm" href="<?php echo Security::e(Helpers::url('/admin/categories?edit=' . (int) $c['id'])); ?>">Editar</a>
+                            <form method="post" action="<?php echo Security::e(Helpers::url('/admin/categories')); ?>" style="display:inline;">
                                 <?php echo Security::csrfField(); ?>
                                 <input type="hidden" name="action" value="delete_cat">
                                 <input type="hidden" name="id" value="<?php echo (int) $c['id']; ?>">
-                                <button class="btn btn-danger btn-sm" type="submit">Borrar</button>
+                                <button class="btn btn-danger btn-sm" type="submit" onclick="return confirm('Eliminar esta categoria?')">Borrar</button>
                             </form>
                         </td>
                     </tr>
@@ -420,12 +512,27 @@ function admin_view_pages(): void
             $content = Helpers::sanitizeHtml((string) ($_POST['content'] ?? ''));
             $status  = in_array($_POST['status'] ?? 'publish', ['publish', 'draft'], true) ? $_POST['status'] : 'publish';
             $meta    = trim((string) ($_POST['meta_description'] ?? ''));
-            if ($id > 0) {
-                Database::execute('UPDATE pages SET title = ?, slug = ?, content = ?, status = ?, meta_description = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [$title, $slug, $content, $status, $meta, $id]);
-                Helpers::flash('ok', 'Pagina actualizada.');
+            if ($title === '' || $content === '') {
+                Helpers::flash('err', 'Titulo y contenido son obligatorios.');
             } else {
-                Database::execute('INSERT INTO pages (title, slug, content, status, author_id, meta_description) VALUES (?, ?, ?, ?, ?, ?)', [$title, $slug, $content, $status, (int) $user['id'], $meta]);
-                Helpers::flash('ok', 'Pagina creada.');
+                try {
+                    if ($id > 0) {
+                        Database::execute('UPDATE pages SET title = ?, slug = ?, content = ?, status = ?, meta_description = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [$title, $slug, $content, $status, $meta, $id]);
+                        Helpers::audit('page_update', "Pagina ID $id actualizada");
+                        Helpers::flash('ok', 'Pagina actualizada.');
+                    } else {
+                        Database::execute('INSERT INTO pages (title, slug, content, status, author_id, meta_description) VALUES (?, ?, ?, ?, ?, ?)', [$title, $slug, $content, $status, (int) $user['id'], $meta]);
+                        Helpers::audit('page_create', "Pagina creada: $title");
+                        Helpers::flash('ok', 'Pagina creada.');
+                    }
+                } catch (PDOException $e) {
+                    if (admin_is_duplicate_error($e)) {
+                        Helpers::flash('err', 'Ya existe una pagina estatica con ese slug.');
+                    } else {
+                        error_log('BlogCMS page save error: ' . $e->getMessage());
+                        Helpers::flash('err', 'Ocurrio un error al guardar la pagina.');
+                    }
+                }
             }
         } elseif ($act === 'delete') {
             Database::execute('DELETE FROM pages WHERE id = ?', [(int) ($_POST['id'] ?? 0)]);
@@ -496,15 +603,20 @@ function admin_view_comments(): void
         Security::requireCsrf();
         $id  = (int) ($_POST['id'] ?? 0);
         $act = $_POST['action'] ?? '';
-        if ($act === 'approve') {
-            Database::execute('UPDATE comments SET status = ? WHERE id = ?', ['approved', $id]);
-            Helpers::flash('ok', 'Comentario aprobado y visible en el sitio.');
-        } elseif ($act === 'reject') {
-            Database::execute('UPDATE comments SET status = ? WHERE id = ?', ['rejected', $id]);
-            Helpers::flash('ok', 'Comentario rechazado.');
-        } elseif ($act === 'delete') {
-            Database::execute('DELETE FROM comments WHERE id = ?', [$id]);
-            Helpers::flash('ok', 'Comentario eliminado.');
+        try {
+            if ($act === 'approve') {
+                Database::execute('UPDATE comments SET status = ? WHERE id = ?', ['approved', $id]);
+                Helpers::flash('ok', 'Comentario aprobado y visible en el sitio.');
+            } elseif ($act === 'reject') {
+                Database::execute('UPDATE comments SET status = ? WHERE id = ?', ['rejected', $id]);
+                Helpers::flash('ok', 'Comentario rechazado.');
+            } elseif ($act === 'delete') {
+                Database::execute('DELETE FROM comments WHERE id = ?', [$id]);
+                Helpers::flash('ok', 'Comentario eliminado.');
+            }
+        } catch (PDOException $e) {
+            error_log('BlogCMS comment action error: ' . $e->getMessage());
+            Helpers::flash('err', 'Ocurrio un error al procesar el comentario.');
         }
         Helpers::redirect('/admin/comments');
     }
@@ -555,11 +667,16 @@ function admin_view_media(): void
         Security::requireCsrf();
         $url = Helpers::uploadImage($_FILES['media_file'], 'covers');
         if ($url) {
-            Database::execute(
-                'INSERT INTO media (filename, original_name, mime_type, file_size, uploaded_by) VALUES (?, ?, ?, ?, ?)',
-                [$url, basename((string) $_FILES['media_file']['name']), (string) ($_FILES['media_file']['type'] ?? 'image/png'), (int) ($_FILES['media_file']['size'] ?? 0), (int) $user['id']]
-            );
-            Helpers::flash('ok', 'Imagen subida: ' . $url);
+            try {
+                Database::execute(
+                    'INSERT INTO media (filename, original_name, mime_type, file_size, uploaded_by) VALUES (?, ?, ?, ?, ?)',
+                    [$url, basename((string) $_FILES['media_file']['name']), (string) ($_FILES['media_file']['type'] ?? 'image/png'), (int) ($_FILES['media_file']['size'] ?? 0), (int) $user['id']]
+                );
+                Helpers::flash('ok', 'Imagen subida: ' . $url);
+            } catch (PDOException $e) {
+                error_log('BlogCMS media insert error: ' . $e->getMessage());
+                Helpers::flash('err', 'Ocurrio un error al registrar la imagen en la base de datos.');
+            }
         } else {
             Helpers::flash('err', 'Archivo rechazado. Solo JPG, PNG, WebP o GIF menores a 5 MB.');
         }
