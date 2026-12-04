@@ -33,6 +33,7 @@ $renderAdmin = static function (string $title, string $nav, callable $bodyFn): v
 
 switch ($sub) {
     case '/':
+    case '/dashboard':
         $renderAdmin('Escritorio', 'dashboard', 'admin_view_dashboard');
         break;
     case '/posts':

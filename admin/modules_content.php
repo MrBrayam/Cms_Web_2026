@@ -19,42 +19,66 @@ if (!function_exists('admin_is_duplicate_error')) {
 function admin_view_dashboard(): void
 {
     $user = Auth::user();
+
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['quick_draft'])) {
+        Security::requireCsrf();
+        $title   = trim((string) ($_POST['title'] ?? ''));
+        $content = trim((string) ($_POST['content'] ?? ''));
+        if ($title === '' || $content === '') {
+            Helpers::flash('err', 'Completa el titulo y el contenido para guardar el borrador.');
+            Helpers::redirect('/admin');
+        }
+
+        $slug     = substr(Helpers::slugify($title), 0, 200) . '-' . substr(bin2hex(random_bytes(3)), 0, 4);
+        $firstCat = Database::fetchValue('SELECT id FROM categories ORDER BY id ASC LIMIT 1');
+        $catId    = $firstCat !== null ? (int) $firstCat : null;
+        try {
+            Database::execute(
+                'INSERT INTO posts (title, slug, excerpt, content, status, author_id, category_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                [$title, $slug, Helpers::excerpt($content), '<p>' . Security::e($content) . '</p>', 'draft', (int) $user['id'], $catId]
+            );
+            Helpers::audit('post_create', "Borrador rapido creado: $title");
+            Helpers::flash('ok', 'Borrador rapido guardado. Puedes editarlo o publicarlo desde "Borradores recientes" o en Entradas.');
+        } catch (PDOException $e) {
+            if (admin_is_duplicate_error($e)) {
+                Helpers::flash('err', 'Ya existe un articulo con ese slug.');
+            } else {
+                error_log('BlogCMS quick_draft error: ' . $e->getMessage());
+                Helpers::flash('err', 'Ocurrio un error al guardar el borrador.');
+            }
+        }
+        Helpers::redirect('/admin');
+    }
+
     $postsCount    = (int) Database::fetchValue('SELECT COUNT(*) FROM posts WHERE status = ?', ['publish'], 0);
+    $draftsCount   = Auth::isEditorOrAdmin()
+        ? (int) Database::fetchValue('SELECT COUNT(*) FROM posts WHERE status = ?', ['draft'], 0)
+        : (int) Database::fetchValue('SELECT COUNT(*) FROM posts WHERE status = ? AND author_id = ?', ['draft', (int) $user['id']], 0);
     $pagesCount    = (int) Database::fetchValue('SELECT COUNT(*) FROM pages WHERE status = ?', ['publish'], 0);
     $pendingCount  = (int) Database::fetchValue('SELECT COUNT(*) FROM comments WHERE status = ?', ['pending'], 0);
     $pluginsActive = (int) Database::fetchValue('SELECT COUNT(*) FROM plugins WHERE is_active = 1', [], 0);
     $totalViews    = (int) Database::fetchValue('SELECT COALESCE(SUM(views), 0) FROM posts', [], 0);
     $activeTheme   = ThemeManager::activeSlug();
 
-    if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['quick_draft'])) {
-        Security::requireCsrf();
-        $title   = trim((string) ($_POST['title'] ?? ''));
-        $content = trim((string) ($_POST['content'] ?? ''));
-        if ($title !== '' && $content !== '') {
-            $slug     = Helpers::slugify($title) . '-' . substr(bin2hex(random_bytes(3)), 0, 4);
-            $firstCat = Database::fetchValue('SELECT id FROM categories ORDER BY id ASC LIMIT 1');
-            $catId    = $firstCat !== null ? (int) $firstCat : null;
-            try {
-                Database::execute(
-                    'INSERT INTO posts (title, slug, excerpt, content, status, author_id, category_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
-                    [$title, $slug, Helpers::excerpt($content), '<p>' . Security::e($content) . '</p>', 'draft', (int) $user['id'], $catId]
-                );
-                Helpers::audit('post_create', "Borrador rapido creado: $title");
-                Helpers::flash('ok', 'Borrador rapido guardado.');
-            } catch (PDOException $e) {
-                if (admin_is_duplicate_error($e)) {
-                    Helpers::flash('err', 'Ya existe un articulo con ese slug.');
-                } else {
-                    error_log('BlogCMS quick_draft error: ' . $e->getMessage());
-                    Helpers::flash('err', 'Ocurrio un error al guardar el borrador.');
-                }
-            }
-            Helpers::redirect('/admin');
-        }
+    if (Auth::isEditorOrAdmin()) {
+        $recentDrafts = Database::fetchAll(
+            'SELECT id, title, created_at FROM posts WHERE status = ? ORDER BY created_at DESC, id DESC LIMIT 5',
+            ['draft']
+        );
+        $recentPosts = Database::fetchAll(
+            'SELECT id, title, slug, status, views, created_at FROM posts ORDER BY created_at DESC, id DESC LIMIT 5'
+        );
+    } else {
+        $recentDrafts = Database::fetchAll(
+            'SELECT id, title, created_at FROM posts WHERE status = ? AND author_id = ? ORDER BY created_at DESC, id DESC LIMIT 5',
+            ['draft', (int) $user['id']]
+        );
+        $recentPosts = Database::fetchAll(
+            'SELECT id, title, slug, status, views, created_at FROM posts WHERE author_id = ? ORDER BY created_at DESC, id DESC LIMIT 5',
+            [(int) $user['id']]
+        );
     }
-
-    $recentPosts = Database::fetchAll('SELECT id, title, slug, status, views, created_at FROM posts ORDER BY created_at DESC LIMIT 5');
-    $recentComments = Database::fetchAll('SELECT c.*, p.title AS post_title FROM comments c JOIN posts p ON p.id = c.post_id ORDER BY c.created_at DESC LIMIT 5');
+    $recentComments = Database::fetchAll('SELECT c.*, p.title AS post_title FROM comments c JOIN posts p ON p.id = c.post_id ORDER BY c.created_at DESC, c.id DESC LIMIT 5');
     ?>
     <div class="page-header">
         <h1>Escritorio de <?php echo Security::e(Helpers::option('site_title', 'Bloc-FISI')); ?></h1>
@@ -63,6 +87,7 @@ function admin_view_dashboard(): void
 
     <div class="grid-stats">
         <div class="stat-box"><div class="stat-num"><?php echo $postsCount; ?></div><div class="stat-lbl">Art&iacute;culos publicados</div></div>
+        <div class="stat-box"><div class="stat-num"><?php echo $draftsCount; ?></div><div class="stat-lbl">Borradores</div></div>
         <div class="stat-box"><div class="stat-num"><?php echo $pagesCount; ?></div><div class="stat-lbl">P&aacute;ginas est&aacute;ticas</div></div>
         <div class="stat-box"><div class="stat-num"><?php echo $pendingCount; ?></div><div class="stat-lbl">Comentarios por moderar</div></div>
         <div class="stat-box"><div class="stat-num"><?php echo $pluginsActive; ?></div><div class="stat-lbl">Plugins activos</div></div>
@@ -72,7 +97,7 @@ function admin_view_dashboard(): void
     <div class="grid-2">
         <div class="card">
             <h2 style="margin-top:0;">Borrador R&aacute;pido</h2>
-            <form method="post" action="<?php echo Security::e(Helpers::url('/admin')); ?>">
+            <form method="post" action="<?php echo Security::e(Helpers::url('/admin/dashboard')); ?>">
                 <?php echo Security::csrfField(); ?>
                 <input type="hidden" name="quick_draft" value="1">
                 <div class="form-row">
@@ -85,6 +110,24 @@ function admin_view_dashboard(): void
                 </div>
                 <button class="btn" type="submit">Guardar borrador</button>
             </form>
+
+            <hr style="border:none;border-top:1px solid #dcdcde;margin:18px 0 14px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                <strong>Borradores recientes</strong>
+                <a href="<?php echo Security::e(Helpers::url('/admin/posts')); ?>" style="font-size:12.5px;">Ver todos en Entradas &rarr;</a>
+            </div>
+            <?php if (empty($recentDrafts)): ?>
+                <p style="margin:0;color:#646970;font-size:13px;">A&uacute;n no tienes borradores guardados.</p>
+            <?php else: ?>
+                <ul style="margin:0;padding-left:18px;">
+                    <?php foreach ($recentDrafts as $dr): ?>
+                        <li style="margin-bottom:6px;">
+                            <a href="<?php echo Security::e(Helpers::url('/admin/posts/editar?id=' . (int) $dr['id'])); ?>"><?php echo Security::e($dr['title']); ?></a>
+                            <small style="color:#646970;">&middot; <?php echo Security::e(substr((string) $dr['created_at'], 0, 16)); ?></small>
+                        </li>
+                    <?php endforeach; ?>
+                </ul>
+            <?php endif; ?>
         </div>
 
         <div class="card">
