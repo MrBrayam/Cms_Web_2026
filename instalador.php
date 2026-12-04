@@ -12,6 +12,22 @@ define('BLOGCMS_CONFIG_FILE', BLOGCMS_ROOT . '/config/config.php');
 define('BLOGCMS_SQL_MYSQL', BLOGCMS_ROOT . '/database/schema_mysql.sql');
 define('BLOGCMS_SQL_PGSQL', BLOGCMS_ROOT . '/database/schema_pgsql.sql');
 
+if (is_file(BLOGCMS_CONFIG_FILE)) {
+    http_response_code(403);
+    header('Content-Type: text/html; charset=utf-8');
+    echo '<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">'
+        . '<title>Instalador bloqueado &mdash; BlogCMS</title>'
+        . '<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;font-family:system-ui,-apple-system,sans-serif;color:#1e293b;padding:1rem;}'
+        . '.box{max-width:520px;background:#fff;border-radius:12px;padding:2rem;box-shadow:0 16px 40px rgba(0,0,0,0.35);border-top:5px solid #dc2626;}'
+        . 'h1{margin:0 0 0.75rem;font-size:1.35rem;color:#991b1b;}p{margin:0 0 0.85rem;line-height:1.55;font-size:0.95rem;}'
+        . 'code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:0.88rem;}</style></head><body>'
+        . '<div class="box"><h1>403 &mdash; Instalador bloqueado por seguridad</h1>'
+        . '<p>BlogCMS ya se encuentra instalado (<code>config/config.php</code> detectado). El asistente web ha sido bloqueado para prevenir modificaciones o reinstalaciones no autorizadas.</p>'
+        . '<p>Para mayor seguridad elimina <code>instalador.php</code> del servidor. Si necesitas reinstalar manualmente, elimina primero <code>config/config.php</code> y la regla de bloqueo en <code>.htaccess</code>.</p>'
+        . '</div></body></html>';
+    exit;
+}
+
 function blogcms_detect_base_url(): string
 {
     $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
@@ -231,7 +247,7 @@ function blogcms_write_htaccess_file(string $siteUrl = ''): void
             $basePath = '/' . trim($parsed['path'], '/') . '/';
         }
     }
-    $htRules = "Options -Indexes\nRedirectMatch 403 (^|/)(config|core|database|installer-src)(/.*)?\$\nRedirectMatch 403 (^|/)admin/.+\\.php\$\n\n<IfModule mod_rewrite.c>\n    RewriteEngine On\n    RewriteBase {$basePath}\n    RewriteRule ^admin/?\$ index.php [L]\n    RewriteCond %{REQUEST_FILENAME} !-f\n    RewriteCond %{REQUEST_FILENAME} !-d\n    RewriteRule ^ index.php [L]\n</IfModule>\n";
+    $htRules = "Options -Indexes\nRedirectMatch 403 (^|/)(config|core|database|installer-src)(/.*)?\$\nRedirectMatch 403 (^|/)admin/.+\\.php\$\n\n<Files \"instalador.php\">\n    Require all denied\n</Files>\n\n<IfModule mod_rewrite.c>\n    RewriteEngine On\n    RewriteBase {$basePath}\n    RewriteRule ^admin/?\$ index.php [L]\n    RewriteCond %{REQUEST_FILENAME} !-f\n    RewriteCond %{REQUEST_FILENAME} !-d\n    RewriteRule ^ index.php [L]\n</IfModule>\n";
     @file_put_contents(BLOGCMS_ROOT . '/.htaccess', $htRules);
 }
 
